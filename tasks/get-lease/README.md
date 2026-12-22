@@ -7,6 +7,9 @@ This Tekton task acquires a lease from the [Jumpstarter](https://github.com/jump
 - **exporter-labels**: A list of label selectors in the format key=value used to identify exporters. (Required)
 - **timeout**: Max wait time (in seconds) before lease request times out. (_default:_: 3600)
 - **lease-duration**: Maximum time to hold the lease in HH:MM:SS format. (_default:_: 02:00:00)
+- **lease-context**: Optional observability metadata to attach to the lease, as comma-separated key=value pairs (e.g. `build_id=42,commit=abc123`). Passed through to `jmp create lease --context` for CI correlation. Avoid commas in values.
+- **image**: The container image containing the jmp CLI. (_default_: quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4)
+- **home**: Writable home directory for the jmp CLI (config and cache). (_default_: `/tekton/home`)
 - **client-config**: Jumpstarter client config contents, can be used instead of the workspace.
 
 ## Results

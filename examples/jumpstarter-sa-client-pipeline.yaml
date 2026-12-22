@@ -21,6 +21,8 @@ spec:
       default: "3600"
     - name: lease-duration
       default: "01:00:00"
+    - name: lease-context
+      default: ""
     - name: jmp-jScript
       default: |
         j power on
@@ -56,11 +58,13 @@ spec:
         - name: client-name
           value: $(params.name)
         - name: exporter-labels
-          value: $(params.exporter-labels)
+          value: $(params.exporter-labels[*])
         - name: timeout
           value: $(params.lease-timeout)
         - name: lease-duration
           value: $(params.lease-duration)
+        - name: lease-context
+          value: $(params.lease-context)
         - name: client-config
           value: $(tasks.setup-client.results.config)
       workspaces:
@@ -87,11 +91,13 @@ spec:
         - name: source
           workspace: shared-workspace
 
+  # release-lease runs in `finally` so the lease is always released, even when
+  # run-command fails. It references the get-lease result, so Tekton skips it
+  # automatically if get-lease never produced a lease ID.
+  finally:
     - name: release-lease
       taskRef:
         name: jumpstarter-release-lease
-      runAfter:
-        - run-command
       params:
         - name: jmp-lease-id
           value: $(tasks.get-lease.results.jmp-lease-id)
