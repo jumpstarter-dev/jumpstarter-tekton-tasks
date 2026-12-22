@@ -38,7 +38,7 @@ spec:
         CONFIG_DIR=$(workspaces.config-dir.path)
 
         # generate jumpstarter client config
-        cat <<-EOF > "${CONFIG_DIR}/default.yaml"
+        cat <<-EOF > "${CONFIG_DIR}/$(params.name).yaml"
         apiVersion: jumpstarter.dev/v1alpha1
         kind: ClientConfig
         metadata:
@@ -55,7 +55,13 @@ spec:
           unsafe: true
         EOF
 
-        cp ${CONFIG_DIR}/default.yaml $(results.config.path)
+        # Keep default.yaml for backwards compatibility with consumers that
+        # expect the canonical filename.
+        if [ "$(params.name)" != "default" ]; then
+          cp "${CONFIG_DIR}/$(params.name).yaml" "${CONFIG_DIR}/default.yaml"
+        fi
+
+        cp "${CONFIG_DIR}/$(params.name).yaml" $(results.config.path)
   workspaces:
     - name: config-dir
       description: The workspace which contains Jumpstarter client config file

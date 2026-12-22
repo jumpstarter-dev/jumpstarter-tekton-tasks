@@ -12,9 +12,8 @@ Use the three-task composition instead when you need the lease ID as a pipeline 
 - **lease-duration**: Maximum time to hold the lease in HH:MM:SS format. (_default_: `01:00:00`)
 - **timeout**: Max wait for lease acquisition; seconds (e.g. `3600`) or a duration (e.g. `30m`). (_default_: `3600`)
 - **jmp-jScript**: The command(s) to execute inside the leased environment. (Required)
-- **lease-context**: Optional observability metadata as comma-separated key=value pairs (e.g. `build_id=42,commit=abc123`), passed to `jmp shell --context` for CI correlation. (_default_: empty)
-- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.9.0`)
-- **home**: Home directory for the container image user. (_default_: `/root`)
+- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4`)
+- **home**: Writable home directory for the jmp CLI (config and cache). (_default_: `/tekton/home`)
 - **client-config**: Jumpstarter client config contents, can be used instead of the workspace.
 
 ## Secrets

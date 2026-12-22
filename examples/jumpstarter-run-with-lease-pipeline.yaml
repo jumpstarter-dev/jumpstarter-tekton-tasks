@@ -17,8 +17,6 @@ spec:
       default: "3600"
     - name: lease-duration
       default: "01:00:00"
-    - name: lease-context
-      default: ""
     - name: jmp-jScript
       default: |
         j power on
@@ -57,8 +55,6 @@ spec:
           value: $(params.lease-timeout)
         - name: lease-duration
           value: $(params.lease-duration)
-        - name: lease-context
-          value: $(params.lease-context)
         - name: jmp-jScript
           value: $(params.jmp-jScript)
       workspaces:

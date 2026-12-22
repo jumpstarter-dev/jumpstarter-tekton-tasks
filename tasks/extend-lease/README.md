@@ -8,7 +8,8 @@ The extension is added to the lease's current end time — e.g. extending a leas
 - **jmp-lease-id**: The ID of the lease to extend. (Required)
 - **extend-by**: How much additional time to add. Takes the same formats as `jmp create lease --duration`, e.g. `30m`, `1h30m`, `PT1H30M`, or `01:30:00`. (_default_: `30m`)
 - **client-name**: The client intending to extend the lease. (_default_: `default`)
-- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.9.0`)
+- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4`)
+- **home**: Writable home directory for the jmp CLI (config and cache). (_default_: `/tekton/home`)
 - **client-config**: Jumpstarter client config contents, can be used instead of the workspace.
 
 ## Secrets

@@ -9,7 +9,8 @@ This is useful for fan-out workflows where several pipeline tasks — each runni
 - **action**: The sharing action to perform: `add`, `remove`, or `list`. (_default_: `add`)
 - **clients**: Client names to share with (for `add`) or revoke (for `remove`). Ignored when `action` is `list`. (_default_: `[]`)
 - **client-name**: The owner client intending to manage the lease sharing. (_default_: `default`)
-- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.9.0`)
+- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4`)
+- **home**: Writable home directory for the jmp CLI (config and cache). (_default_: `/tekton/home`)
 - **client-config**: Jumpstarter client config contents, can be used instead of the workspace.
 
 > **Note:** `remove` is a soft guarantee — it stops the controller from granting the client *new* connections, and a shared client's live `jmp shell` session exits on its own within a short poll interval. To hard-stop everyone immediately, release the lease with the `jumpstarter-release-lease` task.

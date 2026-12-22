@@ -6,7 +6,8 @@ This Tekton task is a preflight availability check for [Jumpstarter](https://git
 - **client-name**: The client used to query the controller. (_default_: `default`)
 - **exporter-labels**: A list of label selectors in the format key=value used to identify exporters. (Required)
 - **fail-if-none**: Fail the task when no exporter matches the selectors (`"true"` or `"false"`). (_default_: `"true"`)
-- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.9.0`)
+- **image**: The container image containing the jmp CLI. (_default_: `quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4`)
+- **home**: Writable home directory for the jmp CLI (config and cache). (_default_: `/tekton/home`)
 - **client-config**: Jumpstarter client config contents, can be used instead of the workspace.
 
 ## Results

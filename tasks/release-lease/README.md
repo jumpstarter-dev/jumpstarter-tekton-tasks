@@ -5,7 +5,8 @@ This Tekton task releases an existing lease in the [Jumpstarter](https://github.
 ## Parameters
 - **jmp-lease-id**: The ID of the lease to release. (Required)
 - **client-name**: The client intending to release the lease. (_default:_: default)
-- **image**: The container image containing the jmp CLI. (_default_: quay.io/jumpstarter-dev/jumpstarter:0.9.0)
+- **image**: The container image containing the jmp CLI. (_default_: quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4)
+- **home**: Writable home directory for the jmp CLI (config and cache). (_default_: `/tekton/home`)
 - **client-config**: Jumpstarter client config contents, can be used instead of the workspace.
 
 ## Secrets

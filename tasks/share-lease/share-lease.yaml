@@ -26,10 +26,14 @@ spec:
       description: The owner client intending to manage the lease sharing.
       type: string
       default: 'default'
+    - name: home
+      description: Writable home directory for the jmp CLI (config and cache).
+      type: string
+      default: '/tekton/home'
     - name: image
       description: The container image containing the jmp CLI.
       type: string
-      default: 'quay.io/jumpstarter-dev/jumpstarter:0.9.0'
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4'
     - name: client-config
       description: Jumpstarter client config contents, can be used instead of the workspace.
       type: string
@@ -43,13 +47,29 @@ spec:
         #!/usr/bin/env bash
         set -eux
 
+        # Tekton runs as an arbitrary non-root UID; give jmp a writable HOME.
+        export HOME="$(params.home)"
+        mkdir -p "$HOME/.config/jumpstarter/clients"
+
+        # Stage client configs mounted via the workspace into jmp's config dir.
+        # The workspace is mounted outside $HOME so its root-owned mount point
+        # does not make $HOME/.config unwritable for the container UID.
+        CONFIG_DIR="$HOME/.config/jumpstarter/clients"
+        mkdir -p "$CONFIG_DIR"
+        if [ "$(workspaces.jumpstarter-client-secret.bound)" = "true" ]; then
+          cp -L "$(workspaces.jumpstarter-client-secret.path)"/* "$CONFIG_DIR"/ 2>/dev/null || true
+        fi
+        if [ ! -f "$CONFIG_DIR/$(params.client-name).yaml" ] && [ -f "$CONFIG_DIR/default.yaml" ]; then
+          cp -L "$CONFIG_DIR/default.yaml" "$CONFIG_DIR/$(params.client-name).yaml"
+        fi
+
         # If the client-config parameter is provided, create and use a new client config.
         if [ -n "$(params.client-config)" ]; then
           # Disable logging to avoid leaking sensitive data.
           set +x
 
-          CONFIG_DIR="/root/.config/jumpstarter/clients"
-          CONFIG_FILE="$CONFIG_DIR/default.yaml"
+          CONFIG_DIR="$HOME/.config/jumpstarter/clients"
+          CONFIG_FILE="$CONFIG_DIR/$(params.client-name).yaml"
           POD_TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
           CONFIG_CONTENT="$(params.client-config)"
 
@@ -92,5 +112,5 @@ spec:
         echo "Lease sharing action '$ACTION' completed for lease $LEASE_ID."
   workspaces:
     - description: Workspace for mounting Jumpstarter client files.
-      mountPath: /root/.config/jumpstarter/clients
+      mountPath: /tekton/client-secret
       name: jumpstarter-client-secret
