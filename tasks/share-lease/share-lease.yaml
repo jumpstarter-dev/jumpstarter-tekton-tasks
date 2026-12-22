@@ -1,0 +1,96 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: jumpstarter-share-lease
+spec:
+  description: |
+    Manage sharing of an existing Jumpstarter lease with other clients.
+    Supports granting access (add), revoking access (remove), and listing the
+    clients a lease is currently shared with (list). This enables fan-out
+    workflows where several clients operate on the same leased exporter.
+  params:
+    - name: jmp-lease-id
+      description: The lease to manage sharing for.
+      type: string
+    - name: action
+      description: "The sharing action to perform: add, remove, or list."
+      type: string
+      default: 'add'
+    - name: clients
+      description: >-
+        Client names to share with (for add) or revoke (for remove).
+        Ignored when action is 'list'.
+      type: array
+      default: []
+    - name: client-name
+      description: The owner client intending to manage the lease sharing.
+      type: string
+      default: 'default'
+    - name: image
+      description: The container image containing the jmp CLI.
+      type: string
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.9.0'
+    - name: client-config
+      description: Jumpstarter client config contents, can be used instead of the workspace.
+      type: string
+      default: ''
+  steps:
+    - computeResources: {}
+      image: "$(params.image)"
+      name: share-lease
+      args: ["$(params.clients[*])"]
+      script: |
+        #!/usr/bin/env bash
+        set -eux
+
+        # If the client-config parameter is provided, create and use a new client config.
+        if [ -n "$(params.client-config)" ]; then
+          # Disable logging to avoid leaking sensitive data.
+          set +x
+
+          CONFIG_DIR="/root/.config/jumpstarter/clients"
+          CONFIG_FILE="$CONFIG_DIR/default.yaml"
+          POD_TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
+          CONFIG_CONTENT="$(params.client-config)"
+
+          # Create the config directory if it doesn't exist and write the config content to a file
+          mkdir -p "$CONFIG_DIR"
+          echo "$CONFIG_CONTENT" > "$CONFIG_FILE"
+
+          # Replace the __POD_TOKEN__ placeholder with the actual pod token
+          POD_TOKEN=$(cat "$POD_TOKEN_FILE")
+          sed -i "s/__POD_TOKEN__/$POD_TOKEN/g" "$CONFIG_FILE"
+
+          set -x
+        fi
+
+        # Switch to the specified Jumpstarter client configuration
+        jmp config client use "$(params.client-name)"
+        echo "Using Jumpstarter client configuration: $(params.client-name)"
+
+        LEASE_ID="$(params.jmp-lease-id)"
+        ACTION="$(params.action)"
+
+        case "$ACTION" in
+          add|remove)
+            if [ "$#" -eq 0 ]; then
+              echo "Error: action '$ACTION' requires at least one client in the 'clients' parameter." >&2
+              exit 1
+            fi
+            echo "Running: jmp share $ACTION $LEASE_ID $*"
+            jmp share "$ACTION" "$LEASE_ID" "$@"
+            ;;
+          list)
+            jmp share list "$LEASE_ID"
+            ;;
+          *)
+            echo "Error: invalid action '$ACTION' (expected: add, remove, or list)." >&2
+            exit 1
+            ;;
+        esac
+
+        echo "Lease sharing action '$ACTION' completed for lease $LEASE_ID."
+  workspaces:
+    - description: Workspace for mounting Jumpstarter client files.
+      mountPath: /root/.config/jumpstarter/clients
+      name: jumpstarter-client-secret

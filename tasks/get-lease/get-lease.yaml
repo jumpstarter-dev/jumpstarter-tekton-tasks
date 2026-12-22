@@ -16,9 +16,20 @@ spec:
       name: timeout
       type: string
     - default: '02:00:00'
-      description: Maximum time (in HH:MM:SS format) for holding lease before relasing it.
+      description: Maximum time (in HH:MM:SS format) for holding lease before releasing it.
       name: lease-duration
       type: string
+    - name: lease-context
+      description: >-
+        Optional observability metadata to attach to the lease, as comma-separated
+        key=value pairs (e.g. "build_id=42,commit=abc123"). Passed through to
+        `jmp create lease --context` for CI correlation. Avoid commas in values.
+      type: string
+      default: ''
+    - name: image
+      description: The container image containing the jmp CLI.
+      type: string
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.9.0'
     - name: 'client-config'
       description: Jumpstarter client config contents, can be used instead of the workspace.
       type: string
@@ -29,15 +40,16 @@ spec:
       type: string
   steps:
     - computeResources: {}
-      image: 'quay.io/jumpstarter-dev/jumpstarter:latest'
+      image: "$(params.image)"
       name: acquire-lease
       args: ["$(params.exporter-labels[*])"]
       script: |
         #!/usr/bin/env bash
-         set -eux
+        set -eux
 
-         # If the client-config parameter is provided, create and use a new client config.
-         if [ -n "$(params.client-config)" ]; then
+        # If the client-config parameter is provided, create and use a new client config.
+        if [ -n "$(params.client-config)" ]; then
+          # Disable logging to avoid leaking sensitive data.
           set +x
 
           CONFIG_DIR="/root/.config/jumpstarter/clients"
@@ -52,29 +64,35 @@ spec:
           # Replace the __POD_TOKEN__ placeholder with the actual pod token
           POD_TOKEN=$(cat "$POD_TOKEN_FILE")
           sed -i "s/__POD_TOKEN__/$POD_TOKEN/g" "$CONFIG_FILE"
-          
+
           set -x
-         fi
+        fi
 
-         # Use the client name provided in the parameter
-         echo "Using the client $(params.client-name)"
-         jmp config client use $(params.client-name)
+        # Use the client name provided in the parameter
+        echo "Using the client $(params.client-name)"
+        jmp config client use $(params.client-name)
 
-         # Loop through each label provided as argument and build 
-         #TODO: Once the lease timeout is implemented, add the $parameter.lease-duration to the command.
-         CLIENT_LEASE_CMD="jmp create lease"
-         for label in "$@"; do
-           IFS='=' read -r KEY VAL <<< "$label"
-           CLIENT_LEASE_CMD+=" -l $KEY=$VAL"
-         done
+        # Build the lease command, appending each label as a selector (-l key=value)
+        CLIENT_LEASE_CMD="jmp create lease"
+        for label in "$@"; do
+          IFS='=' read -r KEY VAL <<< "$label"
+          CLIENT_LEASE_CMD+=" -l $KEY=$VAL"
+        done
 
-         # Request a lease
-         JMP_LEASE_ID=$(timeout "$(params.timeout)" $CLIENT_LEASE_CMD --duration "$(params.lease-duration)" -o name) 
+        # Append optional observability context (CI correlation metadata)
+        if [ -n "$(params.lease-context)" ]; then
+          IFS=',' read -ra CTX_PAIRS <<< "$(params.lease-context)"
+          for pair in "${CTX_PAIRS[@]}"; do
+            CLIENT_LEASE_CMD+=" --context $pair"
+          done
+        fi
 
-         # Output the lease ID to the Tekton results
-         echo -n "$JMP_LEASE_ID" > /tekton/results/jmp-lease-id
+        # Request a lease, bounding the acquisition wait with the timeout parameter
+        JMP_LEASE_ID=$(timeout "$(params.timeout)" $CLIENT_LEASE_CMD --duration "$(params.lease-duration)" -o name)
+
+        # Output the lease ID to the Tekton results
+        echo -n "$JMP_LEASE_ID" > /tekton/results/jmp-lease-id
   workspaces:
     - description: Workspace for mounting Jumpstarter client files.
       mountPath: /root/.config/jumpstarter/clients
       name: jumpstarter-client-secret
-      

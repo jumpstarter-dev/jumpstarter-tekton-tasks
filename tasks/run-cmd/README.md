@@ -6,7 +6,7 @@ This Tekton task runs one or more commands on a remote device using the [Jumpsta
 - **jmp-lease-id**: The lease ID used to execute the command. (Required)
 - **client-name**: The client configuration to use. (_default_: default)
 - **jmp-jScript**: The command(s) to execute inside the remote environment. (Required)
-- **image**: The container image containing the jmp CLI. (_default_: quay.io/jumpstarter-dev/jumpstarter:0.6.0)
+- **image**: The container image containing the jmp CLI. (_default_: quay.io/jumpstarter-dev/jumpstarter:0.9.0)
 - **home**: Home directory for the container image user. (_default_: /root)
 - **client-config**: Jumpstarter client config contents, can be used instead of the workspace.
 
@@ -42,7 +42,7 @@ type: Opaque
 ```
 ## Workspaces
 - **jumpstarter-client-secret**: Mounts the Jumpstarter opaque secret containing the client config data. The secret should include a key named default.yaml with the client config content as its value.
-- **source**: Contains source code, input files, or image content required for command execution. The task executes commands from this workspace.
+- **source** (optional): Contains source code, input files, or image content required for command execution. When bound, the task runs the commands from this workspace; command-only jobs that need no checkout can omit it.
 ## Platforms
 The Task can be run on `linux/amd64` and `linux/arm64` platforms.
 

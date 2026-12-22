@@ -1,0 +1,96 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: jumpstarter-check-exporters
+spec:
+  description: |
+    Preflight check for exporter availability. Lists the exporters matching a set
+    of label selectors and reports how many were found. By default the task fails
+    fast when nothing matches, so a pipeline can gate on hardware availability
+    instead of burning the full lease-acquisition timeout.
+  params:
+    - name: client-name
+      description: The client used to query the controller.
+      type: string
+      default: 'default'
+    - name: exporter-labels
+      description: A list of label selectors in the format key=value used to identify exporters.
+      type: array
+    - name: fail-if-none
+      description: Fail the task when no exporter matches the selectors ("true" or "false").
+      type: string
+      default: 'true'
+    - name: image
+      description: The container image containing the jmp CLI.
+      type: string
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.9.0'
+    - name: client-config
+      description: Jumpstarter client config contents, can be used instead of the workspace.
+      type: string
+      default: ''
+  results:
+    - name: matching-count
+      description: The number of exporters matching the provided selectors.
+  steps:
+    - computeResources: {}
+      image: "$(params.image)"
+      name: check-exporters
+      args: ["$(params.exporter-labels[*])"]
+      script: |
+        #!/usr/bin/env bash
+        set -eux
+
+        # If the client-config parameter is provided, create and use a new client config.
+        if [ -n "$(params.client-config)" ]; then
+          # Disable logging to avoid leaking sensitive data.
+          set +x
+
+          CONFIG_DIR="/root/.config/jumpstarter/clients"
+          CONFIG_FILE="$CONFIG_DIR/default.yaml"
+          POD_TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
+          CONFIG_CONTENT="$(params.client-config)"
+
+          # Create the config directory if it doesn't exist and write the config content to a file
+          mkdir -p "$CONFIG_DIR"
+          echo "$CONFIG_CONTENT" > "$CONFIG_FILE"
+
+          # Replace the __POD_TOKEN__ placeholder with the actual pod token
+          POD_TOKEN=$(cat "$POD_TOKEN_FILE")
+          sed -i "s/__POD_TOKEN__/$POD_TOKEN/g" "$CONFIG_FILE"
+
+          set -x
+        fi
+
+        # Use the specified Jumpstarter client configuration
+        jmp config client use "$(params.client-name)"
+        echo "Using Jumpstarter client configuration: $(params.client-name)"
+
+        # Build the selector flags (-l key=value) from the provided labels
+        SEL=""
+        for label in "$@"; do
+          IFS='=' read -r KEY VAL <<< "$label"
+          SEL+=" -l $KEY=$VAL"
+        done
+
+        # Human-readable listing (with online/status) for the task logs
+        jmp get exporters $SEL --with online,status || true
+
+        # Count matches via name-only output (one name per line)
+        NAMES=$(jmp get exporters $SEL -o name || true)
+        if [ -z "$NAMES" ]; then
+          COUNT=0
+        else
+          COUNT=$(printf '%s\n' "$NAMES" | grep -c .)
+        fi
+
+        echo "Matching exporters: $COUNT"
+        echo -n "$COUNT" > /tekton/results/matching-count
+
+        if [ "$COUNT" -eq 0 ] && [ "$(params.fail-if-none)" = "true" ]; then
+          echo "No exporters match the selectors: $*" >&2
+          exit 1
+        fi
+  workspaces:
+    - description: Workspace for mounting Jumpstarter client files.
+      mountPath: /root/.config/jumpstarter/clients
+      name: jumpstarter-client-secret

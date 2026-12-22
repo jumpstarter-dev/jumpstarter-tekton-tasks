@@ -1,0 +1,126 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: jumpstarter-run-with-lease
+spec:
+  description: |
+    Acquire a lease, run commands against the leased exporter, and release the
+    lease automatically when the commands finish - all in a single task.
+
+    This uses `jmp shell`'s built-in lease acquisition, which releases the lease
+    on exit even if the commands fail. It is the leak-proof, self-contained
+    alternative to composing jumpstarter-get-lease + jumpstarter-run-command +
+    jumpstarter-release-lease, and needs no Tekton `finally` block for cleanup.
+  params:
+    - name: client-name
+      description: The client intending to acquire the lease.
+      type: string
+      default: 'default'
+    - name: exporter-labels
+      description: A list of label selectors in the format key=value used to identify exporters.
+      type: array
+    - name: lease-duration
+      description: Maximum time (in HH:MM:SS format) to hold the lease before it is released.
+      type: string
+      default: '01:00:00'
+    - name: timeout
+      description: >-
+        Maximum wait time for lease acquisition before giving up. Accepts seconds
+        (e.g. "3600") or a duration (e.g. "30m", "1h30m").
+      type: string
+      default: '3600'
+    - name: jmp-jScript
+      description: The command(s) to execute inside the leased environment.
+      type: string
+    - name: lease-context
+      description: >-
+        Optional observability metadata to attach to the lease, as comma-separated
+        key=value pairs (e.g. "build_id=42,commit=abc123"). Passed through to
+        `jmp shell --context` for CI correlation. Avoid commas in values.
+      type: string
+      default: ''
+    - name: image
+      description: The container image containing the jmp CLI.
+      type: string
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.9.0'
+    - name: home
+      description: User home for the provided image.
+      type: string
+      default: '/root'
+    - name: client-config
+      description: Jumpstarter client config contents, can be used instead of the workspace.
+      type: string
+      default: ''
+  steps:
+    - computeResources: {}
+      image: "$(params.image)"
+      name: run-with-lease
+      args: ["$(params.exporter-labels[*])"]
+      script: |
+        #!/usr/bin/env bash
+        set -eux
+
+        # If the client-config parameter is provided, create and use a new client config.
+        if [ -n "$(params.client-config)" ]; then
+          # Disable logging to avoid leaking sensitive data.
+          set +x
+
+          CONFIG_DIR="$(params.home)/.config/jumpstarter/clients"
+          CONFIG_FILE="$CONFIG_DIR/default.yaml"
+          POD_TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
+          CONFIG_CONTENT="$(params.client-config)"
+
+          # Create the config directory if it doesn't exist and write the config content to a file
+          mkdir -p "$CONFIG_DIR"
+          echo "$CONFIG_CONTENT" > "$CONFIG_FILE"
+
+          # Replace the __POD_TOKEN__ placeholder with the actual pod token
+          POD_TOKEN=$(cat "$POD_TOKEN_FILE")
+          sed -i "s/__POD_TOKEN__/$POD_TOKEN/g" "$CONFIG_FILE"
+
+          set -x
+        fi
+
+        # Use the specified Jumpstarter client configuration
+        jmp config client use "$(params.client-name)"
+        echo "Using Jumpstarter client configuration: $(params.client-name)"
+
+        # Build the shell command, appending each label as a selector (-l key=value).
+        # jmp shell acquires the lease itself and releases it on exit (even on failure).
+        SHELL_CMD="jmp shell"
+        for label in "$@"; do
+          IFS='=' read -r KEY VAL <<< "$label"
+          SHELL_CMD+=" -l $KEY=$VAL"
+        done
+
+        # Append optional observability context (CI correlation metadata)
+        if [ -n "$(params.lease-context)" ]; then
+          IFS=',' read -ra CTX_PAIRS <<< "$(params.lease-context)"
+          for pair in "${CTX_PAIRS[@]}"; do
+            SHELL_CMD+=" --context $pair"
+          done
+        fi
+
+        SHELL_CMD+=" --duration $(params.lease-duration) --acquisition-timeout $(params.timeout)"
+
+        # Run from the source workspace when one is provided; command-only jobs
+        # (no checkout) can omit it.
+        if [ "$(workspaces.source.bound)" = "true" ]; then
+          cd "$(workspaces.source.path)"
+        fi
+
+        echo "Running: $(params.jmp-jScript)"
+
+        # Acquire the lease, execute the commands, and release the lease on exit.
+        $SHELL_CMD <<-EOF
+          $(params.jmp-jScript)
+        EOF
+
+        echo "The jScript commands were successfully executed and the lease was released."
+  workspaces:
+    - description: Workspace for mounting Jumpstarter client files.
+      mountPath: "$(params.home)/.config/jumpstarter/clients"
+      name: jumpstarter-client-secret
+    - description: Workspace containing the source code / build images (optional).
+      name: source
+      optional: true

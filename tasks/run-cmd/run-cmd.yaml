@@ -17,7 +17,7 @@ spec:
     - description: Image to use.
       name: image
       type: string
-      default: 'quay.io/jumpstarter-dev/jumpstarter:latest'
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.9.0'
     - description: User home for the provided image
       name: home
       type: string
@@ -31,11 +31,11 @@ spec:
       image: "$(params.image)"
       name: jmp-run-command
       script: |
-        #!/bin/bash
+        #!/usr/bin/env bash
         set -eux
 
-         # If the client-config parameter is provided, create and use a new client config.
-         if [ -n "$(params.client-config)" ]; then
+        # If the client-config parameter is provided, create and use a new client config.
+        if [ -n "$(params.client-config)" ]; then
           # Disable logging to avoid leaking sensitive data.
           set +x
 
@@ -51,11 +51,11 @@ spec:
           # Replace the __POD_TOKEN__ placeholder with the actual pod token
           POD_TOKEN=$(cat "$POD_TOKEN_FILE")
           sed -i "s/__POD_TOKEN__/$POD_TOKEN/g" "$CONFIG_FILE"
-          
-          set -x
-         fi
 
-        # Use to the specified Jumpstarter client configuration
+          set -x
+        fi
+
+        # Use the specified Jumpstarter client configuration
         jmp config client use "$(params.client-name)"
         echo "Using Jumpstarter client configuration: $(params.client-name)"
 
@@ -65,7 +65,11 @@ spec:
         # Show the command that will be executed
         echo "Running: $(params.jmp-jScript)"
 
-        cd /workspace/source
+        # Run from the source workspace when one is provided; command-only jobs
+        # (no checkout) can omit it.
+        if [ "$(workspaces.source.bound)" = "true" ]; then
+          cd "$(workspaces.source.path)"
+        fi
 
         # Execute the script commands within the Jumpstarter shell
         jmp shell --lease "${JMP_LEASE}" <<-EOF
@@ -77,5 +81,6 @@ spec:
     - description: Workspace for mounting Jumpstarter client files.
       mountPath: "$(params.home)/.config/jumpstarter/clients"
       name: jumpstarter-client-secret
-    - description: Workspace containing the source code / build images
+    - description: Workspace containing the source code / build images (optional).
       name: source
+      optional: true

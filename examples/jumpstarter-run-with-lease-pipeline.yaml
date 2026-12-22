@@ -1,0 +1,68 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: jumpstarter-run-with-lease-pipeline
+spec:
+  # Modern, leak-proof CI flow: gate on exporter availability, then acquire +
+  # run + auto-release in a single task. No separate release task or `finally`
+  # block is needed, because jumpstarter-run-with-lease releases the lease on
+  # exit even when the commands fail.
+  params:
+    - name: client-name
+      default: default
+    - name: exporter-labels
+      type: array
+      default: ["hardware=type1"]
+    - name: lease-timeout
+      default: "3600"
+    - name: lease-duration
+      default: "01:00:00"
+    - name: lease-context
+      default: ""
+    - name: jmp-jScript
+      default: |
+        j power on
+        j power status
+
+  workspaces:
+    - name: jumpstarter-client-secret
+    - name: source
+
+  tasks:
+    - name: check-exporters
+      taskRef:
+        name: jumpstarter-check-exporters
+      params:
+        - name: client-name
+          value: $(params.client-name)
+        - name: exporter-labels
+          value: $(params.exporter-labels[*])
+        - name: fail-if-none
+          value: "true"
+      workspaces:
+        - name: jumpstarter-client-secret
+          workspace: jumpstarter-client-secret
+
+    - name: run-with-lease
+      taskRef:
+        name: jumpstarter-run-with-lease
+      runAfter:
+        - check-exporters
+      params:
+        - name: client-name
+          value: $(params.client-name)
+        - name: exporter-labels
+          value: $(params.exporter-labels[*])
+        - name: timeout
+          value: $(params.lease-timeout)
+        - name: lease-duration
+          value: $(params.lease-duration)
+        - name: lease-context
+          value: $(params.lease-context)
+        - name: jmp-jScript
+          value: $(params.jmp-jScript)
+      workspaces:
+        - name: jumpstarter-client-secret
+          workspace: jumpstarter-client-secret
+        - name: source
+          workspace: source
