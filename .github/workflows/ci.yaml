@@ -40,58 +40,6 @@ jobs:
           sudo chmod +x /usr/local/bin/yq
           yq --version
 
-      - name: Parse YAML documents
-        run: |
-          set -e
-          for f in $(find tasks examples -name '*.yaml' | sort); do
-            yq e 'true' "$f" > /dev/null
-            echo "OK   $f"
-          done
-
-      - name: Check task READMEs document every parameter
-        run: |
-          fail=0
-          for dir in tasks/*/; do
-            yaml=$(find "$dir" -maxdepth 1 -name '*.yaml' | head -n 1)
-            readme="${dir}README.md"
-            if [ ! -f "$readme" ]; then
-              echo "::error file=$yaml::Missing README.md"
-              fail=1
-              continue
-            fi
-            for param in $(yq e '.spec.params[].name' "$yaml"); do
-              if ! grep -qF -- "$param" "$readme"; then
-                echo "::error file=$readme::Parameter '$param' is not documented"
-                fail=1
-              fi
-            done
-          done
-          exit "$fail"
-
-      - name: Check examples reference existing tasks
-        run: |
-          fail=0
-          for f in examples/*.yaml; do
-            refs=$({ yq e '.spec.tasks[].taskRef.name' "$f" 2>/dev/null; yq e '.spec.finally[].taskRef.name' "$f" 2>/dev/null; } | grep -v '^null$' | sort -u)
-            for task in $refs; do
-              if ! grep -rq -- "name: ${task}$" tasks/; then
-                echo "::error file=$f::References unknown task '$task'"
-                fail=1
-              fi
-            done
-          done
-          exit "$fail"
-
-      - name: Syntax-check embedded shell scripts
-        run: |
-          set -e
-          for f in $(find tasks -name '*.yaml' | sort); do
-            yq e '.spec.steps[].script' "$f" \
-              | sed -E 's/\$\(params\.[^)]*\)/P/g; s/\$\(results\.[^)]*\)/P/g; s/\$\(workspaces\.[^)]*\)/P/g' \
-              | bash -n
-            echo "OK   $f"
-          done
-
       - name: Install ShellCheck
         run: |
           if ! command -v shellcheck > /dev/null 2>&1; then
@@ -100,16 +48,89 @@ jobs:
           fi
           shellcheck --version
 
-      - name: ShellCheck embedded shell scripts
+      - name: Parse YAML documents
         run: |
           set -e
-          for f in $(find tasks -name '*.yaml' | sort); do
-            # shellcheck disable=SC2016
-            yq e '.spec.steps[].script' "$f" \
-              | sed -E 's/\$\(params\.[^)]*\)/${PARAM}/g; s/\$\(results\.[^)]*\)/${RESULT}/g; s/\$\(workspaces\.[^)]*\)/${WORKSPACE}/g' \
-              | shellcheck -s bash -S style -
+          while IFS= read -r f; do
+            yq e 'true' "$f" > /dev/null
             echo "OK   $f"
+          done < <(find tasks examples \( -name '*.yaml' -o -name '*.yml' \) | sort)
+
+      - name: Check task READMEs document every parameter
+        run: |
+          fail=0
+          for dir in tasks/*/; do
+            readme="${dir}README.md"
+            if [ ! -f "$readme" ]; then
+              echo "::error file=$dir::Missing README.md"
+              fail=1
+              continue
+            fi
+            while IFS= read -r yaml; do
+              for param in $(yq e -N '.spec.params[].name' "$yaml"); do
+                if ! grep -qF -- "$param" "$readme"; then
+                  echo "::error file=$readme::Parameter '$param' from $yaml is not documented"
+                  fail=1
+                fi
+              done
+            done < <(find "$dir" -maxdepth 1 \( -name '*.yaml' -o -name '*.yml' \))
           done
+          exit "$fail"
+
+      - name: Check examples reference existing tasks
+        run: |
+          fail=0
+          tasks=$(
+            find tasks \( -name '*.yaml' -o -name '*.yml' \) \
+              -exec yq e -N '.metadata.name' {} \; | grep -v '^null$' | sort -u
+          )
+          while IFS= read -r f; do
+            refs=$(
+              { yq e -N '.spec.tasks[].taskRef.name' "$f" 2>/dev/null
+                yq e -N '.spec.finally[].taskRef.name' "$f" 2>/dev/null; } \
+                | grep -v '^null$' | sort -u
+            )
+            for task in $refs; do
+              if ! grep -qxF -- "$task" <<< "$tasks"; then
+                echo "::error file=$f::References unknown task '$task'"
+                fail=1
+              fi
+            done
+          done < <(find examples \( -name '*.yaml' -o -name '*.yml' \))
+          exit "$fail"
+
+      - name: Lint embedded shell scripts
+        run: |
+          set -e
+          while IFS= read -r f; do
+            steps=$(yq e '(.spec.steps // []) | length' "$f")
+            for ((i = 0; i < steps; i++)); do
+              script=$(yq e -N ".spec.steps[$i].script // \"\"" "$f")
+              if [ -z "$script" ]; then
+                continue
+              fi
+              first_line=$(printf '%s\n' "$script" | head -n 1)
+              tmp=$(mktemp)
+              printf '%s\n' "$script" > "$tmp"
+              case "$first_line" in
+                '#!'*)
+                  if ! grep -qE 'bash|sh|ksh|zsh' <<< "$first_line"; then
+                    echo "SKIP $f step $i (non-shell shebang)"
+                    rm -f "$tmp"
+                    continue
+                  fi
+                  ;;
+              esac
+              bash -n "$tmp"
+              if [[ "$first_line" == '#!'* ]]; then
+                shellcheck "$tmp"
+              else
+                shellcheck -s bash "$tmp"
+              fi
+              rm -f "$tmp"
+              echo "OK   $f step $i"
+            done
+          done < <(find tasks \( -name '*.yaml' -o -name '*.yml' \) | sort)
 
   validate-tekton:
     name: Validate against Tekton
@@ -141,4 +162,4 @@ jobs:
         run: |
           kubectl create namespace tekton-ci
           kubectl apply -R -f tasks/ -n tekton-ci
-          kubectl apply --dry-run=server -R -f examples/ -n tekton-ci
+          kubectl create --dry-run=server -R -f examples/ -n tekton-ci

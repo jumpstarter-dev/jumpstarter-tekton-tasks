@@ -34,4 +34,4 @@ jobs:
         run: |
           curl -fsSL -o actionlint.tgz "https://github.com/rhysd/actionlint/releases/download/${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION#v}_linux_amd64.tar.gz"
           tar xzf actionlint.tgz actionlint
-          ./actionlint -color=false .github/workflows/*.yaml
+          ./actionlint -color=false
