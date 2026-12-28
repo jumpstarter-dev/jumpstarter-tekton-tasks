@@ -29,8 +29,33 @@ env:
   TEKTON_VERSION: v1.6.0
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      tasks: ${{ steps.filter.outputs.tasks }}
+      examples: ${{ steps.filter.outputs.examples }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Filter changed paths
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        id: filter
+        with:
+          filters: |
+            tasks:
+              - 'tasks/**'
+            examples:
+              - 'examples/**'
+
   lint:
     name: Lint tasks and examples
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.tasks == 'true' ||
+      needs.changes.outputs.examples == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -106,6 +131,11 @@ jobs:
 
   validate-tekton:
     name: Validate against Tekton
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.tasks == 'true' ||
+      needs.changes.outputs.examples == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
