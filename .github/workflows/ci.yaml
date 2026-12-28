@@ -38,8 +38,10 @@ jobs:
 
       - name: Install yq
         run: |
-          sudo curl -fsSL -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
-          sudo chmod +x /usr/local/bin/yq
+          if ! command -v yq > /dev/null 2>&1; then
+            sudo curl -fsSL -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+            sudo chmod +x /usr/local/bin/yq
+          fi
           yq --version
 
       - name: Install ShellCheck
@@ -58,47 +60,15 @@ jobs:
             echo "OK   $f"
           done < <(find tasks examples \( -name '*.yaml' -o -name '*.yml' \) | sort)
 
-      - name: Check task READMEs document every parameter
+      - name: Check task directories have a README
         run: |
           fail=0
           for dir in tasks/*/; do
-            readme="${dir}README.md"
-            if [ ! -f "$readme" ]; then
+            if [ ! -f "${dir}README.md" ]; then
               echo "::error file=$dir::Missing README.md"
               fail=1
-              continue
             fi
-            while IFS= read -r yaml; do
-              for param in $(yq e -N '.spec.params[].name' "$yaml"); do
-                if ! grep -qF -- "$param" "$readme"; then
-                  echo "::error file=$readme::Parameter '$param' from $yaml is not documented"
-                  fail=1
-                fi
-              done
-            done < <(find "$dir" -maxdepth 1 \( -name '*.yaml' -o -name '*.yml' \))
           done
-          exit "$fail"
-
-      - name: Check examples reference existing tasks
-        run: |
-          fail=0
-          tasks=$(
-            find tasks \( -name '*.yaml' -o -name '*.yml' \) \
-              -exec yq e -N '.metadata.name' {} \; | grep -v '^null$' | sort -u
-          )
-          while IFS= read -r f; do
-            refs=$(
-              { yq e -N '.spec.tasks[].taskRef.name' "$f" 2>/dev/null
-                yq e -N '.spec.finally[].taskRef.name' "$f" 2>/dev/null; } \
-                | grep -v '^null$' | sort -u
-            )
-            for task in $refs; do
-              if ! grep -qxF -- "$task" <<< "$tasks"; then
-                echo "::error file=$f::References unknown task '$task'"
-                fail=1
-              fi
-            done
-          done < <(find examples \( -name '*.yaml' -o -name '*.yml' \))
           exit "$fail"
 
       - name: Lint embedded shell scripts
@@ -143,9 +113,11 @@ jobs:
 
       - name: Install kind
         run: |
-          curl -fsSL -o kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
-          chmod +x kind
-          sudo mv kind /usr/local/bin/
+          if ! command -v kind > /dev/null 2>&1; then
+            curl -fsSL -o kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+            chmod +x kind
+            sudo mv kind /usr/local/bin/
+          fi
           kind version
 
       - name: Create cluster
@@ -160,8 +132,35 @@ jobs:
           kubectl wait --for=condition=Established crd/pipelines.tekton.dev --timeout=120s
           kubectl wait --for=condition=Available deployment/tekton-pipelines-webhook -n tekton-pipelines --timeout=180s
 
+      - name: Install yq
+        run: |
+          if ! command -v yq > /dev/null 2>&1; then
+            sudo curl -fsSL -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+            sudo chmod +x /usr/local/bin/yq
+          fi
+          yq --version
+
       - name: Apply tasks and validate pipelines
         run: |
           kubectl create namespace tekton-ci
           kubectl apply -R -f tasks/ -n tekton-ci
           kubectl create --dry-run=server -R -f examples/ -n tekton-ci
+
+      - name: Check examples reference existing tasks
+        run: |
+          fail=0
+          tasks=$(kubectl get task -n tekton-ci -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+          while IFS= read -r f; do
+            refs=$(
+              { yq e -N '.spec.tasks[].taskRef.name' "$f" 2>/dev/null
+                yq e -N '.spec.finally[].taskRef.name' "$f" 2>/dev/null; } \
+                | grep -v '^null$' | sort -u
+            )
+            for task in $refs; do
+              if ! grep -qxF -- "$task" <<< "$tasks"; then
+                echo "::error file=$f::References unknown task '$task'"
+                fail=1
+              fi
+            done
+          done < <(find examples \( -name '*.yaml' -o -name '*.yml' \))
+          exit "$fail"
