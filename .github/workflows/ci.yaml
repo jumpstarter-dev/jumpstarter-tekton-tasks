@@ -1,0 +1,144 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tasks/**'
+      - 'examples/**'
+  push:
+    branches:
+      - main
+    paths:
+      - 'tasks/**'
+      - 'examples/**'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  YQ_VERSION: v4.44.3
+  KIND_VERSION: v0.24.0
+  TEKTON_VERSION: v1.6.0
+
+jobs:
+  lint:
+    name: Lint tasks and examples
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install yq
+        run: |
+          sudo curl -fsSL -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo chmod +x /usr/local/bin/yq
+          yq --version
+
+      - name: Parse YAML documents
+        run: |
+          set -e
+          for f in $(find tasks examples -name '*.yaml' | sort); do
+            yq e 'true' "$f" > /dev/null
+            echo "OK   $f"
+          done
+
+      - name: Check task READMEs document every parameter
+        run: |
+          fail=0
+          for dir in tasks/*/; do
+            yaml=$(find "$dir" -maxdepth 1 -name '*.yaml' | head -n 1)
+            readme="${dir}README.md"
+            if [ ! -f "$readme" ]; then
+              echo "::error file=$yaml::Missing README.md"
+              fail=1
+              continue
+            fi
+            for param in $(yq e '.spec.params[].name' "$yaml"); do
+              if ! grep -qF -- "$param" "$readme"; then
+                echo "::error file=$readme::Parameter '$param' is not documented"
+                fail=1
+              fi
+            done
+          done
+          exit "$fail"
+
+      - name: Check examples reference existing tasks
+        run: |
+          fail=0
+          for f in examples/*.yaml; do
+            refs=$({ yq e '.spec.tasks[].taskRef.name' "$f" 2>/dev/null; yq e '.spec.finally[].taskRef.name' "$f" 2>/dev/null; } | grep -v '^null$' | sort -u)
+            for task in $refs; do
+              if ! grep -rq -- "name: ${task}$" tasks/; then
+                echo "::error file=$f::References unknown task '$task'"
+                fail=1
+              fi
+            done
+          done
+          exit "$fail"
+
+      - name: Syntax-check embedded shell scripts
+        run: |
+          set -e
+          for f in $(find tasks -name '*.yaml' | sort); do
+            yq e '.spec.steps[].script' "$f" \
+              | sed -E 's/\$\(params\.[^)]*\)/P/g; s/\$\(results\.[^)]*\)/P/g; s/\$\(workspaces\.[^)]*\)/P/g' \
+              | bash -n
+            echo "OK   $f"
+          done
+
+      - name: Install ShellCheck
+        run: |
+          if ! command -v shellcheck > /dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version
+
+      - name: ShellCheck embedded shell scripts
+        run: |
+          set -e
+          for f in $(find tasks -name '*.yaml' | sort); do
+            # shellcheck disable=SC2016
+            yq e '.spec.steps[].script' "$f" \
+              | sed -E 's/\$\(params\.[^)]*\)/${PARAM}/g; s/\$\(results\.[^)]*\)/${RESULT}/g; s/\$\(workspaces\.[^)]*\)/${WORKSPACE}/g' \
+              | shellcheck -s bash -S style -
+            echo "OK   $f"
+          done
+
+  validate-tekton:
+    name: Validate against Tekton
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install kind
+        run: |
+          curl -fsSL -o kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x kind
+          sudo mv kind /usr/local/bin/
+          kind version
+
+      - name: Create cluster
+        run: kind create cluster --wait 120s
+
+      - name: Install Tekton Pipelines
+        run: kubectl apply -f "https://storage.googleapis.com/tekton-releases/pipeline/previous/${TEKTON_VERSION}/release.yaml"
+
+      - name: Wait for Tekton to be ready
+        run: |
+          kubectl wait --for=condition=Established crd/tasks.tekton.dev --timeout=120s
+          kubectl wait --for=condition=Established crd/pipelines.tekton.dev --timeout=120s
+          kubectl wait --for=condition=Available deployment/tekton-pipelines-webhook -n tekton-pipelines --timeout=180s
+
+      - name: Apply tasks and validate pipelines
+        run: |
+          kubectl create namespace tekton-ci
+          kubectl apply -R -f tasks/ -n tekton-ci
+          kubectl apply --dry-run=server -R -f examples/ -n tekton-ci
