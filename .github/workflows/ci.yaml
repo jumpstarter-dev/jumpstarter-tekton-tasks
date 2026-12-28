@@ -6,12 +6,14 @@ on:
     paths:
       - 'tasks/**'
       - 'examples/**'
+      - '.github/workflows/ci.yaml'
   push:
     branches:
       - main
     paths:
       - 'tasks/**'
       - 'examples/**'
+      - '.github/workflows/ci.yaml'
 
 permissions:
   contents: read
