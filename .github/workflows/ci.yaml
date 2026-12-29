@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tasks/**'
+      - 'examples/**'
+      - '.github/workflows/ci.yaml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'tasks/**'
+      - 'examples/**'
+      - '.github/workflows/ci.yaml'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  YQ_VERSION: v4.44.3
+  KIND_VERSION: v0.24.0
+  TEKTON_VERSION: v1.6.0
+
+jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      tasks: ${{ steps.filter.outputs.tasks }}
+      examples: ${{ steps.filter.outputs.examples }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Filter changed paths
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
+        id: filter
+        with:
+          filters: |
+            tasks:
+              - 'tasks/**'
+            examples:
+              - 'examples/**'
+
+  lint:
+    name: Lint tasks and examples
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.tasks == 'true' ||
+      needs.changes.outputs.examples == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install yq
+        run: |
+          if ! command -v yq > /dev/null 2>&1; then
+            sudo curl -fsSL -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+            sudo chmod +x /usr/local/bin/yq
+          fi
+          yq --version
+
+      - name: Install ShellCheck
+        run: |
+          if ! command -v shellcheck > /dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shellcheck --version
+
+      - name: Parse YAML documents
+        run: |
+          set -e
+          while IFS= read -r f; do
+            yq e 'true' "$f" > /dev/null
+            echo "OK   $f"
+          done < <(find tasks examples \( -name '*.yaml' -o -name '*.yml' \) | sort)
+
+      - name: Check task directories have a README
+        run: |
+          fail=0
+          for dir in tasks/*/; do
+            if [ ! -f "${dir}README.md" ]; then
+              echo "::error file=$dir::Missing README.md"
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: Lint embedded shell scripts
+        run: |
+          set -e
+          while IFS= read -r f; do
+            steps=$(yq e '(.spec.steps // []) | length' "$f")
+            for ((i = 0; i < steps; i++)); do
+              script=$(yq e -N ".spec.steps[$i].script // \"\"" "$f")
+              if [ -z "$script" ]; then
+                continue
+              fi
+              first_line=$(printf '%s\n' "$script" | head -n 1)
+              tmp=$(mktemp)
+              printf '%s\n' "$script" > "$tmp"
+              case "$first_line" in
+                '#!'*)
+                  if ! grep -qE 'bash|sh|ksh|zsh' <<< "$first_line"; then
+                    echo "SKIP $f step $i (non-shell shebang)"
+                    rm -f "$tmp"
+                    continue
+                  fi
+                  ;;
+              esac
+              bash -n "$tmp"
+              if [[ "$first_line" == '#!'* ]]; then
+                shellcheck "$tmp"
+              else
+                shellcheck -s bash "$tmp"
+              fi
+              rm -f "$tmp"
+              echo "OK   $f step $i"
+            done
+          done < <(find tasks \( -name '*.yaml' -o -name '*.yml' \) | sort)
+
+  validate-tekton:
+    name: Validate against Tekton
+    needs: changes
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      needs.changes.outputs.tasks == 'true' ||
+      needs.changes.outputs.examples == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install kind
+        run: |
+          if ! command -v kind > /dev/null 2>&1; then
+            curl -fsSL -o kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+            chmod +x kind
+            sudo mv kind /usr/local/bin/
+          fi
+          kind version
+
+      - name: Create cluster
+        run: kind create cluster --wait 120s
+
+      - name: Install Tekton Pipelines
+        run: kubectl apply -f "https://storage.googleapis.com/tekton-releases/pipeline/previous/${TEKTON_VERSION}/release.yaml"
+
+      - name: Wait for Tekton to be ready
+        run: |
+          kubectl wait --for=condition=Established crd/tasks.tekton.dev --timeout=120s
+          kubectl wait --for=condition=Established crd/pipelines.tekton.dev --timeout=120s
+          kubectl wait --for=condition=Available deployment/tekton-pipelines-webhook -n tekton-pipelines --timeout=180s
+
+      - name: Install yq
+        run: |
+          if ! command -v yq > /dev/null 2>&1; then
+            sudo curl -fsSL -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+            sudo chmod +x /usr/local/bin/yq
+          fi
+          yq --version
+
+      - name: Apply tasks and validate pipelines
+        run: |
+          kubectl create namespace tekton-ci
+          kubectl apply -R -f tasks/ -n tekton-ci
+          kubectl create --dry-run=server -R -f examples/ -n tekton-ci
+
+      - name: Check examples reference existing tasks
+        run: |
+          fail=0
+          tasks=$(kubectl get task -n tekton-ci -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+          while IFS= read -r f; do
+            refs=$(
+              { yq e -N '.spec.tasks[].taskRef.name' "$f" 2>/dev/null
+                yq e -N '.spec.finally[].taskRef.name' "$f" 2>/dev/null; } \
+                | grep -v '^null$' | sort -u
+            )
+            for task in $refs; do
+              if ! grep -qxF -- "$task" <<< "$tasks"; then
+                echo "::error file=$f::References unknown task '$task'"
+                fail=1
+              fi
+            done
+          done < <(find examples \( -name '*.yaml' -o -name '*.yml' \))
+          exit "$fail"

@@ -1,5 +1,7 @@
 # Jumpstarter Tekton Tasks
 
+[![CI](https://github.com/jumpstarter-dev/jumpstarter-tekton-tasks/actions/workflows/ci.yaml/badge.svg)](https://github.com/jumpstarter-dev/jumpstarter-tekton-tasks/actions/workflows/ci.yaml)
+
 This repository provides a collection of reusable **Tekton Tasks** and **Pipeline** examples designed to work with [Jumpstarter](https://jumpstarter.dev). These tasks simplify the integration between Tekton and Jumpstarter, enabling secure and dynamic workload execution in Kubernetes.
 
 ## Available Tasks
