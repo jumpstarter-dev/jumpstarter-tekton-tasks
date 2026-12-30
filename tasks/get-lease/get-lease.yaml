@@ -16,9 +16,24 @@ spec:
       name: timeout
       type: string
     - default: '02:00:00'
-      description: Maximum time (in HH:MM:SS format) for holding lease before relasing it.
+      description: Maximum time (in HH:MM:SS format) for holding lease before releasing it.
       name: lease-duration
       type: string
+    - name: lease-context
+      description: >-
+        Optional observability metadata to attach to the lease, as comma-separated
+        key=value pairs (e.g. "build_id=42,commit=abc123"). Passed through to
+        `jmp create lease --context` for CI correlation. Avoid commas in values.
+      type: string
+      default: ''
+    - name: home
+      description: Writable home directory for the jmp CLI (config and cache).
+      type: string
+      default: '/tekton/home'
+    - name: image
+      description: The container image containing the jmp CLI.
+      type: string
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4'
     - name: 'client-config'
       description: Jumpstarter client config contents, can be used instead of the workspace.
       type: string
@@ -29,52 +44,79 @@ spec:
       type: string
   steps:
     - computeResources: {}
-      image: 'quay.io/jumpstarter-dev/jumpstarter:latest'
+      image: "$(params.image)"
       name: acquire-lease
       args: ["$(params.exporter-labels[*])"]
+      env:
+        - name: JMP_CLIENT_CONFIG
+          value: "$(params.client-config)"
+        - name: JMP_LEASE_CONTEXT
+          value: "$(params.lease-context)"
       script: |
         #!/usr/bin/env bash
-         set -eux
+        set -eux
 
-         # If the client-config parameter is provided, create and use a new client config.
-         if [ -n "$(params.client-config)" ]; then
-          set +x
+        # Tekton runs as an arbitrary non-root UID; give jmp a writable HOME.
+        HOME="$(params.home)"
+        export HOME
+        mkdir -p "$HOME/.config/jumpstarter/clients"
 
-          CONFIG_DIR="/root/.config/jumpstarter/clients"
-          CONFIG_FILE="$CONFIG_DIR/default.yaml"
+        # Stage client configs mounted via the workspace into jmp's config dir.
+        # The workspace is mounted outside $HOME so its root-owned mount point
+        # does not make $HOME/.config unwritable for the container UID.
+        CONFIG_DIR="$HOME/.config/jumpstarter/clients"
+        mkdir -p "$CONFIG_DIR"
+        if [ "$(workspaces.jumpstarter-client-secret.bound)" = "true" ]; then
+          cp -L "$(workspaces.jumpstarter-client-secret.path)"/* "$CONFIG_DIR"/ 2>/dev/null || true
+        fi
+        if [ ! -f "$CONFIG_DIR/$(params.client-name).yaml" ] && [ -f "$CONFIG_DIR/default.yaml" ]; then
+          cp -L "$CONFIG_DIR/default.yaml" "$CONFIG_DIR/$(params.client-name).yaml"
+        fi
+
+        # If a client config was provided inline, stage it. Tracing is disabled
+        # before the value is referenced so the credential is never logged.
+        set +x
+        if [ -n "$JMP_CLIENT_CONFIG" ]; then
+          CONFIG_DIR="$HOME/.config/jumpstarter/clients"
+          CONFIG_FILE="$CONFIG_DIR/$(params.client-name).yaml"
           POD_TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
-          CONFIG_CONTENT="$(params.client-config)"
 
           # Create the config directory if it doesn't exist and write the config content to a file
           mkdir -p "$CONFIG_DIR"
-          echo "$CONFIG_CONTENT" > "$CONFIG_FILE"
+          printf '%s\n' "$JMP_CLIENT_CONFIG" > "$CONFIG_FILE"
 
           # Replace the __POD_TOKEN__ placeholder with the actual pod token
           POD_TOKEN=$(cat "$POD_TOKEN_FILE")
           sed -i "s/__POD_TOKEN__/$POD_TOKEN/g" "$CONFIG_FILE"
-          
-          set -x
-         fi
+        fi
+        set -x
 
-         # Use the client name provided in the parameter
-         echo "Using the client $(params.client-name)"
-         jmp config client use $(params.client-name)
+        # Use the client name provided in the parameter
+        echo "Using the client $(params.client-name)"
+        jmp config client use "$(params.client-name)"
 
-         # Loop through each label provided as argument and build 
-         #TODO: Once the lease timeout is implemented, add the $parameter.lease-duration to the command.
-         CLIENT_LEASE_CMD="jmp create lease"
-         for label in "$@"; do
-           IFS='=' read -r KEY VAL <<< "$label"
-           CLIENT_LEASE_CMD+=" -l $KEY=$VAL"
-         done
+        # Build the lease command as an array so values with spaces stay intact.
+        CLIENT_LEASE_CMD=(jmp create lease)
+        for label in "$@"; do
+          IFS='=' read -r KEY VAL <<< "$label"
+          CLIENT_LEASE_CMD+=(-l "$KEY=$VAL")
+        done
 
-         # Request a lease
-         JMP_LEASE_ID=$(timeout "$(params.timeout)" $CLIENT_LEASE_CMD --duration "$(params.lease-duration)" -o name) 
+        # Append optional observability context (CI correlation metadata)
+        if [ -n "$JMP_LEASE_CONTEXT" ]; then
+          IFS=',' read -ra CTX_PAIRS <<< "$JMP_LEASE_CONTEXT"
+          for pair in "${CTX_PAIRS[@]}"; do
+            CLIENT_LEASE_CMD+=(--context "$pair")
+          done
+        fi
 
-         # Output the lease ID to the Tekton results
-         echo -n "$JMP_LEASE_ID" > /tekton/results/jmp-lease-id
+        # Request a lease, bounding the acquisition wait with the timeout parameter
+        JMP_LEASE_ID=$(timeout "$(params.timeout)" "${CLIENT_LEASE_CMD[@]}" --duration "$(params.lease-duration)" -o name)
+
+        # Output the lease ID to the Tekton results
+        echo -n "$JMP_LEASE_ID" > /tekton/results/jmp-lease-id
   workspaces:
     - description: Workspace for mounting Jumpstarter client files.
-      mountPath: /root/.config/jumpstarter/clients
+      mountPath: /tekton/client-secret
       name: jumpstarter-client-secret
-      
+      optional: true

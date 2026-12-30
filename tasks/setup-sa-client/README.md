@@ -16,7 +16,7 @@ This Tekton task creates a Jumpstarter client config from the Kubernetes service
 - `config-dir`: The workspace which going to contain the Jumpstarter client config file.
 
 ## Example Output
-The task generates a `default.yaml` file in the `config-dir` workspace with the following structure:
+The task generates a `<name>.yaml` file (the client name, e.g. `my-client.yaml`) in the `config-dir` workspace, plus a `default.yaml` copy for backwards compatibility. The file has the following structure:
 
 ```yaml
 apiVersion: jumpstarter.dev/v1alpha1

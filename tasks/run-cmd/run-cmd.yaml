@@ -17,11 +17,11 @@ spec:
     - description: Image to use.
       name: image
       type: string
-      default: 'quay.io/jumpstarter-dev/jumpstarter:latest'
+      default: 'quay.io/jumpstarter-dev/jumpstarter:0.10.0-rc.4'
     - description: User home for the provided image
       name: home
       type: string
-      default: '/root'
+      default: '/tekton/home'
     - name: 'client-config'
       description: Jumpstarter client config contents, can be used instead of the workspace.
       type: string
@@ -30,52 +30,80 @@ spec:
     - computeResources: {}
       image: "$(params.image)"
       name: jmp-run-command
+      env:
+        - name: JMP_CLIENT_CONFIG
+          value: "$(params.client-config)"
+        - name: JMP_SCRIPT
+          value: "$(params.jmp-jScript)"
       script: |
-        #!/bin/bash
+        #!/usr/bin/env bash
         set -eux
 
-         # If the client-config parameter is provided, create and use a new client config.
-         if [ -n "$(params.client-config)" ]; then
-          # Disable logging to avoid leaking sensitive data.
-          set +x
+        # Tekton runs as an arbitrary non-root UID; give jmp a writable HOME.
+        HOME="$(params.home)"
+        export HOME
+        mkdir -p "$HOME/.config/jumpstarter/clients"
 
-          CONFIG_DIR="$(params.home)/.config/jumpstarter/clients"
-          CONFIG_FILE="$CONFIG_DIR/default.yaml"
+        # Stage client configs mounted via the workspace into jmp's config dir.
+        # The workspace is mounted outside $HOME so its root-owned mount point
+        # does not make $HOME/.config unwritable for the container UID.
+        CONFIG_DIR="$HOME/.config/jumpstarter/clients"
+        mkdir -p "$CONFIG_DIR"
+        if [ "$(workspaces.jumpstarter-client-secret.bound)" = "true" ]; then
+          cp -L "$(workspaces.jumpstarter-client-secret.path)"/* "$CONFIG_DIR"/ 2>/dev/null || true
+        fi
+        if [ ! -f "$CONFIG_DIR/$(params.client-name).yaml" ] && [ -f "$CONFIG_DIR/default.yaml" ]; then
+          cp -L "$CONFIG_DIR/default.yaml" "$CONFIG_DIR/$(params.client-name).yaml"
+        fi
+
+        # If a client config was provided inline, stage it. Tracing is disabled
+        # before the value is referenced so the credential is never logged.
+        set +x
+        if [ -n "$JMP_CLIENT_CONFIG" ]; then
+          CONFIG_DIR="$HOME/.config/jumpstarter/clients"
+          CONFIG_FILE="$CONFIG_DIR/$(params.client-name).yaml"
           POD_TOKEN_FILE="/var/run/secrets/kubernetes.io/serviceaccount/token"
-          CONFIG_CONTENT="$(params.client-config)"
 
           # Create the config directory if it doesn't exist and write the config content to a file
           mkdir -p "$CONFIG_DIR"
-          echo "$CONFIG_CONTENT" > "$CONFIG_FILE"
+          printf '%s\n' "$JMP_CLIENT_CONFIG" > "$CONFIG_FILE"
 
           # Replace the __POD_TOKEN__ placeholder with the actual pod token
           POD_TOKEN=$(cat "$POD_TOKEN_FILE")
           sed -i "s/__POD_TOKEN__/$POD_TOKEN/g" "$CONFIG_FILE"
-          
-          set -x
-         fi
+        fi
+        set -x
 
-        # Use to the specified Jumpstarter client configuration
+        # Use the specified Jumpstarter client configuration
         jmp config client use "$(params.client-name)"
         echo "Using Jumpstarter client configuration: $(params.client-name)"
 
         # Set the Jumpstarter lease environment variable
-        export JMP_LEASE="$(params.jmp-lease-id)"
+        JMP_LEASE="$(params.jmp-lease-id)"
+        export JMP_LEASE
 
-        # Show the command that will be executed
-        echo "Running: $(params.jmp-jScript)"
+        # Run from the source workspace when one is provided; command-only jobs
+        # (no checkout) can omit it.
+        if [ "$(workspaces.source.bound)" = "true" ]; then
+          cd "$(workspaces.source.path)"
+        fi
 
-        cd /workspace/source
+        # Write the user script without interpreting it in this shell.
+        SCRIPT_FILE="$(mktemp)"
+        printf '%s\n' "$JMP_SCRIPT" > "$SCRIPT_FILE"
+        echo "Running script:"
+        cat "$SCRIPT_FILE"
 
-        # Execute the script commands within the Jumpstarter shell
-        jmp shell --lease "${JMP_LEASE}" <<-EOF
-          $(params.jmp-jScript)
-        EOF
+        # Execute inside the lease context. Prepend 'set -e' so the leased
+        # shell stops on the first failed command.
+        { printf 'set -e\n'; cat "$SCRIPT_FILE"; } | jmp shell --lease "${JMP_LEASE}"
 
         echo "The jScript commands were successfully executed."
   workspaces:
     - description: Workspace for mounting Jumpstarter client files.
-      mountPath: "$(params.home)/.config/jumpstarter/clients"
+      mountPath: /tekton/client-secret
       name: jumpstarter-client-secret
-    - description: Workspace containing the source code / build images
+      optional: true
+    - description: Workspace containing the source code / build images (optional).
       name: source
+      optional: true
